@@ -1,4 +1,4 @@
-name: jusnity-lab-d218-main
+name: jusnity-lab-d218-solution
 
 services:
   db:
@@ -14,8 +14,10 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+    networks:
+      - backend
 
-  # 社内システム（ファイルサーバー・バックアップ管理）の模擬。ホストには公開しない
+  # 社内システム（ファイルサーバー・バックアップ管理）の模擬。ホストには公開せず、外へ出られない内部ネットワークだけに置く
   corp:
     build: ./app
     command: ["uvicorn", "corp:app", "--host", "0.0.0.0", "--port", "8000"]
@@ -24,8 +26,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    networks:
+      - backend
 
-  # 境界ネットワーク機器（VPN装置）の模擬。外部側インターフェースだけをホストの 127.0.0.1 に公開する
+  # 境界ネットワーク機器（VPN装置）の模擬。外部側インターフェースだけをホストの 127.0.0.1 に公開する。
+  # 管理API は外部側に出さない（管理は docker compose exec edge python -m edge_console の帯域外コンソールのみ）
   edge:
     build: ./app
     command: ["uvicorn", "edge:app", "--host", "0.0.0.0", "--port", "8080"]
@@ -39,3 +44,11 @@ services:
         condition: service_started
     ports:
       - "127.0.0.1:${LAB_PORT:-25000}:8080"
+    networks:
+      - frontend
+      - backend
+
+networks:
+  frontend:
+  backend:
+    internal: true

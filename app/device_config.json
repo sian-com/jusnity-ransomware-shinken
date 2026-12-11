@@ -1,16 +1,20 @@
 {
   "device": "lab-edge-01",
   "model": "LabEdge Virtual Appliance (fictional)",
-  "firmware": "4.2.0",
-  "advisory_note": "LAB-ADV-2025-001: management diag export reachable without authentication from the external interface (fixed in 4.2.1, fictional)",
+  "firmware": "4.2.1",
+  "advisory_note": "LAB-ADV-2025-001 fixed: management API is no longer served on the external interface (fictional)",
+  "management": {
+    "external_interface": false,
+    "access": "out-of-band console only (docker compose exec edge python -m edge_console)"
+  },
   "vpn": {
     "auth_source": "directory",
-    "require_mfa": false,
-    "allowed_groups": ["all_directory_accounts"]
+    "require_mfa": true,
+    "deny_privileged_accounts": true
   },
   "directory_bind": {
-    "account": "lab_domain_admin",
-    "password": "DemoDomAdm-2025!"
+    "account": "lab_ldap_bind",
+    "secret_ref": "vault:edge/directory-bind (not stored in this file)"
   },
   "internal_routes": ["10.20.0.0/16 corp-servers", "10.30.0.0/16 backup-segment"]
 }

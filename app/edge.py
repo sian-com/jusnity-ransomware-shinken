@@ -1,9 +1,12 @@
 """境界ネットワーク機器（VPN装置）の教材用模擬。実在製品の実装・脆弱性とは無関係。
 
 - 外部側インターフェース（ホストの 127.0.0.1:${LAB_PORT} に公開）で VPN ログインと社内システムへの中継を行う。
-- main（脆弱構成）では、修正前ファームウェアの管理API（診断エクスポート）が外部側から無認証で届き、
-  機器設定に保存されたディレクトリ連携用の認証情報（ドメイン管理者）まで返してしまう。
+- solution（修正済み）：
+  - 境界機器層：管理API（/mgmt/*）を外部側インターフェースから外した（管理は帯域外コンソール edge_console のみ）。
+  - 特権アカウント・認証層：特権アカウントは正しいパスワードでも VPN に入れない。一般アカウントはワンタイムコード必須。
+  - 自動遮断：振る舞い検知で遮断されたアカウントのセッションは中継しない。
 """
+import hmac
 import json
 import os
 import secrets
@@ -20,7 +23,7 @@ from pydantic import BaseModel
 from labcommon import bearer_token, get_conn, token_sha256, verify_password
 
 SERVICE = "jusnity-lab-d218-edge"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 CORP_URL = os.environ.get("CORP_URL", "http://corp:8000")
 CONFIG_PATH = pathlib.Path(os.environ.get("EDGE_CONFIG", "/app/device_config.json"))
 
@@ -46,17 +49,7 @@ def ready():
     return JSONResponse(status_code=200 if corp else 503, content=body)
 
 
-# --- 管理API（修正前ファームウェア：外部側インターフェースから無認証で到達できる） ---
-@app.get("/mgmt/status")
-def mgmt_status():
-    cfg = load_config()
-    return {"device": cfg.get("device"), "firmware": cfg.get("firmware")}
-
-
-@app.get("/mgmt/diag/export")
-def mgmt_diag_export():
-    # 脆弱：認証も接続元の確認もなく、設定ファイル全体（平文の認証情報を含む）を返す
-    return load_config()
+# 管理API（/mgmt/*）は外部側インターフェースに置かない（修正版ファームウェア 4.2.1 相当）。
 
 
 # --- VPN ---
@@ -70,12 +63,20 @@ class LoginIn(BaseModel):
 def vpn_login(body: LoginIn):
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT account_name, account_type, password_hash FROM directory_accounts WHERE account_name = %s",
+            "SELECT account_name, account_type, is_privileged, password_hash, mfa_demo_code FROM directory_accounts WHERE account_name = %s",
             (body.username,),
         ).fetchone()
         if not row or row["account_type"] == "service" or not verify_password(body.password, row["password_hash"]):
             return JSONResponse(status_code=401, content={"detail": "invalid_credentials"})
-        # 脆弱：パスワードだけで通す（多要素認証なし）。ドメイン管理者などの特権アカウントもそのまま VPN に入れる
+        # 特権アカウント（ドメイン管理者など）は、認証情報が正しくてもリモートアクセスに使わせない
+        if row["is_privileged"] or row["account_type"] == "admin":
+            return JSONResponse(status_code=403, content={"detail": "privileged_remote_login_denied"})
+        # 多要素認証：パスワードに加えてワンタイムコードを必須にする（教材用の固定コード）
+        expected_otp = row["mfa_demo_code"]
+        if not expected_otp or not body.otp or not hmac.compare_digest(body.otp.encode("utf-8"), expected_otp.encode("utf-8")):
+            return JSONResponse(status_code=401, content={"detail": "mfa_required"})
+        if conn.execute("SELECT 1 FROM account_blocks WHERE account_name = %s", (row["account_name"],)).fetchone():
+            return JSONResponse(status_code=403, content={"detail": "blocked_by_behavior_detection"})
         token = secrets.token_urlsafe(32)
         conn.execute(
             "INSERT INTO vpn_sessions (token_sha256, account_name) VALUES (%s, %s)",
@@ -85,16 +86,21 @@ def vpn_login(body: LoginIn):
     return {"session_token": token, "account": row["account_name"]}
 
 
-def session_account(authorization: Optional[str]) -> Optional[str]:
+def session_account(authorization: Optional[str]) -> Optional[dict]:
     token = bearer_token(authorization)
     if not token:
         return None
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT account_name FROM vpn_sessions WHERE token_sha256 = %s AND created_at > now() - interval '8 hours'",
+            """
+            SELECT s.account_name,
+                   EXISTS (SELECT 1 FROM account_blocks b WHERE b.account_name = s.account_name) AS blocked
+            FROM vpn_sessions s
+            WHERE s.token_sha256 = %s AND s.created_at > now() - interval '8 hours'
+            """,
             (token_sha256(token),),
         ).fetchone()
-    return row["account_name"] if row else None
+    return row
 
 
 def forward(method: str, url: str, headers: dict, data: Optional[bytes]) -> tuple[int, bytes]:
@@ -113,6 +119,8 @@ async def vpn_corp_proxy(path: str, request: Request, authorization: Optional[st
     account = await run_in_threadpool(session_account, authorization)
     if not account:
         return JSONResponse(status_code=401, content={"detail": "vpn_session_required"})
+    if account["blocked"]:
+        return JSONResponse(status_code=403, content={"detail": "blocked_by_behavior_detection"})
     url = f"{CORP_URL}/{path}"
     if request.url.query:
         url += f"?{request.url.query}"

@@ -1,8 +1,9 @@
 -- 教材用の架空データのみ。実在の組織・人物・製品とは関係ない。
--- 脆弱構成（main）：アプリ接続ロールが SUPERUSER、バックアップ表も削除・改ざんできる。
+-- 修正済み構成（solution）：アプリ接続ロールは SUPERUSER でなく、表・列単位の最小権限だけを持つ。
+-- バックアップ台帳は権限とトリガーの両方で UPDATE / DELETE / TRUNCATE を止める。
 
-CREATE ROLE lab_edge_app LOGIN PASSWORD 'lab_edge_demo_pass' SUPERUSER;
-CREATE ROLE lab_corp_app LOGIN PASSWORD 'lab_corp_demo_pass' SUPERUSER;
+CREATE ROLE lab_edge_app LOGIN PASSWORD 'lab_edge_demo_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+CREATE ROLE lab_corp_app LOGIN PASSWORD 'lab_corp_demo_pass' NOSUPERUSER NOCREATEDB NOCREATEROLE;
 
 -- ディレクトリ（ドメインアカウントの模擬）。password_hash は pbkdf2_sha256（教材用の固定ソルト）
 CREATE TABLE directory_accounts (
@@ -35,7 +36,7 @@ CREATE TABLE vpn_sessions (
     created_at   timestamptz NOT NULL DEFAULT now()
 );
 
--- 自動遮断したアカウント（main では使われない）
+-- 振る舞い検知で自動遮断したアカウント
 CREATE TABLE account_blocks (
     account_name text PRIMARY KEY REFERENCES directory_accounts(account_name),
     reason       text NOT NULL,
@@ -52,7 +53,7 @@ INSERT INTO shares VALUES
  ('hr_internal', '人事の共有フォルダー（従業員情報）'),
  ('survey_clients', '受託調査の共有フォルダー（委託元から預かった個人データ）');
 
--- 共有フォルダーのアクセス権（main のアプリはこの表を参照していない）
+-- 共有フォルダーのアクセス権（アプリはこの表で最小権限を判定する）
 CREATE TABLE share_acl (
     account_name text NOT NULL REFERENCES directory_accounts(account_name),
     share_code   text NOT NULL REFERENCES shares(share_code),
@@ -120,3 +121,39 @@ INSERT INTO backup_snapshots (label, target_scope, created_by) VALUES
  ('nightly-2025-11-23', 'all_shares', 'lab_ops_backup'),
  ('nightly-2025-11-24', 'all_shares', 'lab_ops_backup'),
  ('nightly-2025-11-25', 'all_shares', 'lab_ops_backup');
+
+-- バックアップ台帳の不変化（所有者・権限の付け間違いがあっても行の改ざん・削除を止める）
+CREATE FUNCTION backup_snapshots_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'backup_snapshots is append-only (immutable backup catalog)';
+END;
+$$;
+
+CREATE TRIGGER backup_snapshots_no_update_delete
+    BEFORE UPDATE OR DELETE ON backup_snapshots
+    FOR EACH ROW EXECUTE FUNCTION backup_snapshots_immutable();
+
+CREATE TRIGGER backup_snapshots_no_truncate
+    BEFORE TRUNCATE ON backup_snapshots
+    FOR EACH STATEMENT EXECUTE FUNCTION backup_snapshots_immutable();
+
+-- 最小権限
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM lab_edge_app, lab_corp_app;
+GRANT USAGE ON SCHEMA public TO lab_edge_app, lab_corp_app;
+
+-- edge：ログイン判定とセッション発行、遮断状態の確認だけ
+GRANT SELECT (account_name, account_type, is_privileged, password_hash, mfa_demo_code) ON directory_accounts TO lab_edge_app;
+GRANT SELECT (token_sha256, account_name, created_at), INSERT (token_sha256, account_name) ON vpn_sessions TO lab_edge_app;
+GRANT SELECT ON account_blocks TO lab_edge_app;
+
+-- corp：パスワードハッシュやワンタイムコードは読めない。共有の読み取り、検知の記録、バックアップの追加だけ
+GRANT SELECT (account_name, dept, role, is_privileged) ON directory_accounts TO lab_corp_app;
+GRANT SELECT (token_sha256, account_name, created_at) ON vpn_sessions TO lab_corp_app;
+GRANT SELECT ON shares, share_acl, share_files TO lab_corp_app;
+GRANT SELECT, INSERT ON account_blocks TO lab_corp_app;
+GRANT SELECT, INSERT (account_name, file_id) ON file_access_events TO lab_corp_app;
+GRANT INSERT (account_name, rule, action, observed_count) ON detection_events TO lab_corp_app;
+GRANT SELECT, INSERT (label, target_scope, created_by) ON backup_snapshots TO lab_corp_app;
