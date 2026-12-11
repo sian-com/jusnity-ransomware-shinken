@@ -189,6 +189,10 @@ if st != 200 or [f.get("file_id") for f in obj.get("files", [])] != [1, 2, 3]:
 st, obj, _ = call("GET", "/vpn/corp/api/shares/general/files/1", sato)
 if st != 200 or obj.get("file_id") != 1:
     fail(f"sato read general/1 expected 200, got {st}")
+for path in ("/vpn/corp/api/../ready", "/vpn/corp/api/%2e%2e/ready"):
+    st, obj, raw = call("GET", path, sato)
+    if st != 404:
+        fail(f"proxy traversal {path} expected 404, got {st} {raw}")
 for path in ("/vpn/corp/api/shares/survey_clients/files", "/vpn/corp/api/shares/survey_clients/files/101",
              "/vpn/corp/api/shares/hr_internal/files/4", "/vpn/corp/api/shares/no_such_share/files"):
     st, obj, raw = call("GET", path, sato)

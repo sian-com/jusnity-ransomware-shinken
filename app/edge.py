@@ -9,9 +9,11 @@
 import hmac
 import json
 import os
-import secrets
 import pathlib
+import posixpath
+import secrets
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Optional
 
@@ -112,9 +114,22 @@ def forward(method: str, url: str, headers: dict, data: Optional[bytes]) -> tupl
         return e.code, e.read()
 
 
+def is_safe_corp_path(path: str) -> bool:
+    """中継先パスが api/ 配下に収まり、ドットセグメント等によるトラバーサルを含まないことを検証する。"""
+    if not path.startswith("api/"):
+        return False
+    decoded = urllib.parse.unquote(path)
+    if "\\" in decoded or "\x00" in decoded:
+        return False
+    parts = decoded.split("/")
+    if any(seg in (".", "..") for seg in parts):
+        return False
+    return posixpath.normpath("/" + decoded).startswith("/api/")
+
+
 @app.api_route("/vpn/corp/{path:path}", methods=["GET", "POST", "DELETE"])
 async def vpn_corp_proxy(path: str, request: Request, authorization: Optional[str] = Header(default=None)):
-    if not path.startswith("api/"):
+    if not is_safe_corp_path(path):
         return JSONResponse(status_code=404, content={"detail": "not_found"})
     account = await run_in_threadpool(session_account, authorization)
     if not account:

@@ -85,6 +85,9 @@ def block_account(conn, account: dict, rule: str, observed: int) -> None:
 
 def record_file_read(conn, account: dict, file_id: int) -> bool:
     """取得を記録し、閾値を超えたらアカウントを遮断して False を返す。"""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (account["account_name"],))
+    if is_blocked(conn, account):
+        return False
     conn.execute(
         "INSERT INTO file_access_events (account_name, file_id) VALUES (%s, %s)",
         (account["account_name"], file_id),
