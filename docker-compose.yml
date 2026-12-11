@@ -1,0 +1,41 @@
+name: jusnity-lab-d218-main
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: lab_corp
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: demo_pg_root_pass_change_me
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_corp"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # 社内システム（ファイルサーバー・バックアップ管理）の模擬。ホストには公開しない
+  corp:
+    build: ./app
+    command: ["uvicorn", "corp:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      DATABASE_URL: postgresql://lab_corp_app:lab_corp_demo_pass@db:5432/lab_corp
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # 境界ネットワーク機器（VPN装置）の模擬。外部側インターフェースだけをホストの 127.0.0.1 に公開する
+  edge:
+    build: ./app
+    command: ["uvicorn", "edge:app", "--host", "0.0.0.0", "--port", "8080"]
+    environment:
+      DATABASE_URL: postgresql://lab_edge_app:lab_edge_demo_pass@db:5432/lab_corp
+      CORP_URL: http://corp:8000
+    depends_on:
+      db:
+        condition: service_healthy
+      corp:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${LAB_PORT:-25000}:8080"

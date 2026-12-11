@@ -1,0 +1,16 @@
+{
+  "device": "lab-edge-01",
+  "model": "LabEdge Virtual Appliance (fictional)",
+  "firmware": "4.2.0",
+  "advisory_note": "LAB-ADV-2025-001: management diag export reachable without authentication from the external interface (fixed in 4.2.1, fictional)",
+  "vpn": {
+    "auth_source": "directory",
+    "require_mfa": false,
+    "allowed_groups": ["all_directory_accounts"]
+  },
+  "directory_bind": {
+    "account": "lab_domain_admin",
+    "password": "DemoDomAdm-2025!"
+  },
+  "internal_routes": ["10.20.0.0/16 corp-servers", "10.30.0.0/16 backup-segment"]
+}
